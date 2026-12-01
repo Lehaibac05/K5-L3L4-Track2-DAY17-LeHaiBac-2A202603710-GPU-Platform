@@ -19,8 +19,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import torchvision
-import torchvision.transforms as T
-from PIL import Image
 
 from lab.common import DATA
 
@@ -35,14 +33,21 @@ class ParcelImages(torch.utils.data.Dataset):
     def __init__(self, split: str):
         d = np.load(DATA / "cifar10k.npz")
         self.x, self.y = d[f"x_{split}"], d[f"y_{split}"]
-        self.tf = T.Compose([T.ToTensor(), T.Normalize(MEAN, STD)])
 
     def __len__(self):
         return len(self.y)
 
     def __getitem__(self, i):
-        img = Image.fromarray(self.x[i]).resize((IMAGE_SIZE, IMAGE_SIZE), Image.BILINEAR)
-        return self.tf(img), int(self.y[i])
+        # raw uint8 HWC 32x32 -> CHW; resize+normalize happen on the GPU (see preprocess)
+        return torch.from_numpy(self.x[i]).permute(2, 0, 1), int(self.y[i])
+
+
+def preprocess(x):
+    """uint8 NCHW 32x32 on device -> normalized float NCHW IMAGE_SIZE."""
+    x = F.interpolate(x.float().div_(255), size=IMAGE_SIZE, mode="bilinear", align_corners=False)
+    mean = torch.tensor(MEAN, device=x.device).view(1, 3, 1, 1)
+    std = torch.tensor(STD, device=x.device).view(1, 3, 1, 1)
+    return (x - mean) / std
 
 
 def build_model() -> torch.nn.Module:
@@ -68,7 +73,7 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
     losses = []
     for step, (x, y) in enumerate(loader):
         x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-        loss = F.cross_entropy(model(x), y)
+        loss = F.cross_entropy(model(preprocess(x)), y)
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -84,4 +89,4 @@ def prepare_for_inference(model, device):
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(x)
+    return model(preprocess(x))
