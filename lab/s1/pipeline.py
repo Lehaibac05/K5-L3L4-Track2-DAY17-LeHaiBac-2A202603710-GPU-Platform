@@ -70,13 +70,17 @@ def infer_loader():
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
+    amp = device.type == "cuda"  # fp16 tensor cores on T4; plain fp32 on --dev CPU
+    scaler = torch.amp.GradScaler("cuda", enabled=amp)
     losses = []
     for step, (x, y) in enumerate(loader):
         x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-        loss = F.cross_entropy(model(preprocess(x)), y)
+        with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+            loss = F.cross_entropy(model(preprocess(x)), y)
         opt.zero_grad()
-        loss.backward()
-        opt.step()
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
         losses.append(loss.item())
         if step % 100 == 0:
             print(f"  step {step:4d}  loss {np.mean(losses[-100:]):.3f}")
@@ -84,9 +88,11 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
 
 
 def prepare_for_inference(model, device):
-    return model.to(device).eval()
+    model = model.to(device).eval()
+    return model.half() if device.type == "cuda" else model
 
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(preprocess(x))
+    x = preprocess(x)
+    return model(x.half() if x.is_cuda else x)
