@@ -1,0 +1,52 @@
+# Tầng GPU: ResNet-18 (pipeline S1, tag train-bs64), fp16, gom batch động, đọc ảnh từ queue.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-classifier
+  labels: {app: parcel-classifier, tier: gpu}
+spec:
+  replicas: 1                      # replicas_min; KEDA (gpu-classifier-scaler.yaml) điều chỉnh theo queue
+  selector:
+    matchLabels: {app: parcel-classifier, tier: gpu}
+  template:
+    metadata:
+      labels: {app: parcel-classifier, tier: gpu}
+    spec:
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+        - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+      terminationGracePeriodSeconds: 30      # xử lý xong batch đang chạy rồi mới tắt
+      containers:
+        - name: classifier
+          image: registry.example.com/logix/parcel-classifier:train-bs64
+          env:
+            - {name: MAX_BATCH, value: "256"}
+            - {name: MAX_BATCH_WAIT_MS, value: "20"}   # giữ latency trong SLO 200 ms
+            - {name: QUEUE_URL, value: "redis://parcel-queue:6379/0"}
+          ports:
+            - {name: http, containerPort: 8080}
+          resources:
+            requests: {cpu: "2", memory: 4Gi, nvidia.com/gpu: 1}
+            limits: {memory: 6Gi, nvidia.com/gpu: 1}
+          startupProbe:                # cho phép tới 120 s để pull + khởi tạo CUDA + load model
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:              # /ready trả 200 chỉ sau khi đã load weights và chạy xong 1 batch warm-up trên GPU
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-classifier
+spec:
+  selector: {app: parcel-classifier, tier: gpu}
+  ports:
+    - {name: http, port: 80, targetPort: http}

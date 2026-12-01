@@ -1,0 +1,62 @@
+# Section 3 · machine-readable half of your design. The checker recomputes every number here.
+# Your DESIGN file (Markdown, PDF, slides, a drawn diagram — your choice) explains WHY.
+app:
+  name: "Phân loại ảnh kiện hàng LogiX-VN"
+  one_line: "Hệ thống AI tự động phân loại ảnh kiện hàng tại các trạm logistics theo nhóm hàng, hỗ trợ định tuyến, sắp xếp và xử lý đơn hàng nhanh chóng."
+
+load:
+  peak_rps: 500       # λ peak, ảnh/s
+  peak_to_avg: 3      # trung bình ~167 ảnh/s
+  slo_p95_ms: 200
+  assumption_why: "Giả định LogiX-VN vận hành 50 trạm logistics trên toàn quốc, mỗi trạm có 10 camera hoặc thiết bị chụp ảnh, mỗi thiết bị gửi tối đa 1 ảnh/giây. Tổng tải cực đại là 50 × 10 × 1 = 500 ảnh/giây. Với peak_to_avg = 3, tải trung bình tương ứng khoảng 167 ảnh/giây."
+tiers:
+  - name: ingest-preprocess
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 1900   # S1 baseline: pipeline có PIL resize trên CPU 2 vCPU đạt ~1911 ảnh/s (ảnh 32×32)
+    target_util: 0.6
+    replicas_peak: 1        # ceil(500·1.0 / (1900·0.6)) = ceil(0.44) = 1
+    replicas_min: 1
+    latency_s: 0.02         # decode + đóng gói uint8 + đẩy vào queue
+    in_flight: 10           # L = 500 · 0.02
+    cold_start_s: 10        # pod CPU: pull image + khởi động Python
+    scale_signal: concurrency   # tốc độ request vào (KEDA prometheus); queue nằm SAU tầng này nên không phản ánh tải của nó
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: gpu-classifier
+    kind: Deployment
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 11791  # S1 results/s1.json: X_gpu_img_s, tag train-bs64, T4, batch 256
+    target_util: 0.6
+    replicas_peak: 1        # ceil(500·1.0 / (11791·0.6)) = ceil(0.07) = 1
+    replicas_min: 1
+    latency_s: 0.05         # chờ gom batch (tối đa ~20 ms) + infer (p50 9.1 ms, p95 14.7 ms) + queue
+    in_flight: 25           # L = 500 · 0.05
+    cold_start_s: 60        # pull image + khởi tạo CUDA + load model (S1 đo riêng phần load+batch đầu: 0.30 s)
+    scale_signal: queue_depth   # S2: policy queue p95 wait 3 s so với policy CPU 253 s
+    gpu: {type: nvidia-tesla-t4, per_replica: 1, sharing: time-slicing}
+evidence:             # copy from YOUR results files; the checker compares
+  from_s1: {X_gpu_img_s: 11791.246174099888, T_cold_s: 0.3018721649996223}   # results/s1.json (tag train-bs64, Tesla T4, batch 256)
+  from_s2: {queue_policy_p95_wait_s: 3, cpu_policy_p95_wait_s: 253}   # results/s2.json
+cost:
+  gpu_hour_usd: 0.35            # giả định: giá on-demand T4 trên cloud, kiểm lại theo nhà cung cấp bạn chọn
+  gpu_hours_per_day_min: 24     # 1 GPU chạy cả ngày
+  gpu_hours_per_day_peak: 24    # peak vẫn chỉ cần 1 GPU
+  usd_per_1k_requests: 0.00058  # 24 h · 0.35 $ / (167 ảnh/s · 86400 s) · 1000, chỉ tính GPU
+failure_modes:
+  - what: "Ảnh kiện hàng bị mờ, thiếu sáng, che khuất hoặc sai định dạng khiến mô hình không thể phân loại chính xác."
+    detect: "Kiểm tra định dạng, độ phân giải, độ sáng và độ sắc nét của ảnh trước khi inference; theo dõi tỷ lệ ảnh bị từ chối và confidence score của mô hình."
+    respond: "Đưa ảnh không hợp lệ hoặc có confidence thấp vào hàng đợi kiểm tra thủ công, yêu cầu trạm chụp lại ảnh và không tự động định tuyến kiện hàng khi chưa xác định được nhóm hàng."
+
+  - what: "GPU classifier bị quá tải hoặc GPU gặp sự cố khiến hàng đợi ảnh tăng cao, làm chậm quá trình phân loại kiện hàng."
+    detect: "Theo dõi GPU utilization, GPU health, queue depth, queue waiting time và p95 latency; cảnh báo khi queue depth hoặc p95 latency vượt ngưỡng."
+    respond: "Tự động tăng số GPU replicas khi có đủ tài nguyên, phân phối lại tác vụ sang GPU còn hoạt động và lưu ảnh trong queue để xử lý sau; nếu vượt SLO, chuyển các kiện hàng sang quy trình phân loại dự phòng."
+
+  - what: "Mất kết nối mạng giữa các trạm logistics và hệ thống trung tâm khiến ảnh không thể được gửi lên để phân loại."
+    detect: "Theo dõi heartbeat của từng trạm, tỷ lệ upload thất bại, request timeout và trạng thái kết nối đến API."
+    respond: "Lưu ảnh tạm thời tại trạm, tự động retry với exponential backoff khi kết nối phục hồi và sử dụng request ID để tránh xử lý trùng ảnh."
+
+  - what: "Mô hình phân loại sai nhóm kiện hàng do ảnh thực tế khác biệt so với dữ liệu huấn luyện hoặc xuất hiện loại bao bì mới."
+    detect: "Theo dõi confidence score, tỷ lệ dự đoán không chắc chắn, phân phối các nhãn dự đoán và kết quả kiểm tra thủ công."
+    respond: "Đưa các trường hợp confidence thấp vào hàng đợi human-in-the-loop, cập nhật tập dữ liệu huấn luyện từ ảnh thực tế đã được xác nhận và đánh giá lại mô hình trước khi triển khai phiên bản mới."

@@ -1,0 +1,19 @@
+# Scale tầng GPU theo độ sâu hàng đợi, không theo CPU.
+# S2: policy queue p95 wait 3 s, policy CPU 253 s (worker IO/GPU-bound gần như không dùng CPU).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: gpu-classifier
+spec:
+  scaleTargetRef:
+    name: gpu-classifier
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  pollingInterval: 5               # như DECIDE_EVERY ở S2
+  cooldownPeriod: 300              # scale-down chậm: cold start GPU ~60 s, tránh tắt rồi bật lại
+  triggers:
+    - type: redis
+      metadata:
+        address: parcel-queue.default.svc:6379
+        listName: parcel-images
+        listLength: "3500"         # ~X·ρ·0.5 s: backlog một replica xả được trong nửa giây
