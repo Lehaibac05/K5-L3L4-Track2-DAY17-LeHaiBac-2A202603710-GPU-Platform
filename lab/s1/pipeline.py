@@ -23,7 +23,7 @@ import torchvision
 from lab.common import DATA
 
 IMAGE_SIZE = 64          # the camera crop size used at the sorting station
-BATCH_SIZE = 16
+BATCH_SIZE = 64
 INFER_BATCH = 256
 NUM_WORKERS = 2          # Colab T4 has 2 vCPU
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
