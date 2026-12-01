@@ -27,7 +27,7 @@ from lab.common import DATA
 IMAGE_SIZE = 64          # the camera crop size used at the sorting station
 BATCH_SIZE = 16
 INFER_BATCH = 16
-NUM_WORKERS = 0
+NUM_WORKERS = 2          # Colab T4 has 2 vCPU
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
 
@@ -55,19 +55,19 @@ def make_optimizer(model):
 
 def train_loader():
     return torch.utils.data.DataLoader(ParcelImages("train"), batch_size=BATCH_SIZE,
-                                       shuffle=True, num_workers=NUM_WORKERS)
+                                       shuffle=True, num_workers=NUM_WORKERS, pin_memory=True)
 
 
 def infer_loader():
     return torch.utils.data.DataLoader(ParcelImages("test"), batch_size=INFER_BATCH,
-                                       shuffle=False, num_workers=NUM_WORKERS)
+                                       shuffle=False, num_workers=NUM_WORKERS, pin_memory=True)
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
     losses = []
     for step, (x, y) in enumerate(loader):
-        x, y = x.to(device), y.to(device)
+        x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
         loss = F.cross_entropy(model(x), y)
         opt.zero_grad()
         loss.backward()
