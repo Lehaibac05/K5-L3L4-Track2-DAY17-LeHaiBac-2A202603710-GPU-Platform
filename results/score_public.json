@@ -11,9 +11,9 @@
     "max": 8,
     "got": 8
   },
-  "s1.train speed-up 1.21×, loss not worse": {
+  "s1.train speed-up 3.72×, loss not worse": {
     "max": 4,
-    "got": 2
+    "got": 4
   },
   "s1.timings internally consistent": {
     "max": 2,
@@ -43,7 +43,7 @@
     "max": 4,
     "got": 0
   },
-  "s2.shard: imbalance 1.41× (≤ 1.25)": {
+  "s2.shard: imbalance 3.22× (≤ 1.25)": {
     "max": 3,
     "got": 0
   },
@@ -60,7 +60,7 @@
     "got": 0
   },
   "total": [
-    23,
+    25,
     67
   ]
 }
