@@ -1,6 +1,6 @@
 # S1 · Tối ưu pipeline trên một GPU
 
-GPU: Tesla T4, Colab, 2 vCPU. Số liệu lấy từ `results/s1/bench_<tag>.json` và `results/s1/profile_<tag>_summary.json`. Mỗi tag là **một** thay đổi, cộng dồn lên tag trước, ứng với **một** commit. Tag được export: **`no-item`**, xem [results/s1.json](../../results/s1.json).
+GPU: Tesla T4, Colab, 2 vCPU. Số liệu lấy từ `results/s1/bench_<tag>.json` và `results/s1/profile_<tag>_summary.json`. Mỗi tag là **một** thay đổi, cộng dồn lên tag trước, ứng với **một** commit. Tag được export: **`train-bs64`**, xem [results/s1.json](../../results/s1.json).
 
 ## Tổng hợp
 
@@ -11,8 +11,9 @@ GPU: Tesla T4, Colab, 2 vCPU. Số liệu lấy từ `results/s1/bench_<tag>.jso
 | infer-bs256 | `3cb8a05` | 851 | 1.02 | 2835 | 1.48 | 23.09 / 24.40 | 0.56 | 1.000 | 1.845 |
 | gpu-preproc | `eff0a20` | 1011 | 1.21 | 5721 | 2.99 | 25.44 / 25.77 | 0.43 | 0.995 | 1.842 |
 | amp | `720b65a` | 902 | 1.08 | 12008 | 6.28 | 9.13 / 12.55 | 0.33 | 0.997 | 1.905 |
-| **no-item** | `d48dad1` | **981** | **1.17** | **12140** | **6.35** | 9.42 / 12.60 | 0.31 | 0.997 | 1.905 |
+| no-item | `d48dad1` | 981 | 1.17 | 12140 | 6.35 | 9.42 / 12.60 | 0.31 | 0.997 | 1.905 |
 | workers8 | `f99d2e9` | 958 | 1.15 | 5656 | 2.96 | 9.22 / 17.71 | 0.43 | 0.997 | 1.905 |
+| **train-bs64** | `1c79a2d` | **3113** | **3.72** | **11791** | **6.17** | 9.14 / 14.74 | 0.30 | 0.997 | **1.706** |
 
 \* Baseline chạy trên `pipeline.py` gốc (sha `39106c29…`, giống nhau ở `0e3f49c` và `e86c240`). p50/p95 là latency của **một batch**: batch 16 cho baseline và workers2, batch 256 từ infer-bs256 trở đi.
 
@@ -60,7 +61,7 @@ GPU: Tesla T4, Colab, 2 vCPU. Số liệu lấy từ `results/s1/bench_<tag>.jso
 - **Nút thắt:** `loss.item()` ở mỗi step buộc CPU chờ GPU tính xong (đồng bộ ẩn). Vì vậy CPU không thể xếp trước các kernel của step tiếp theo, đúng lúc train đang bị giới hạn bởi CPU.
 - **Thay đổi:** giữ `loss.detach()` trên GPU, chỉ đồng bộ khi in log (mỗi 100 step) và một lần ở cuối epoch (`torch.stack(losses).tolist()`).
 - **Trước → sau:** train 902 → 981 img/s (×1.09). Infer không đổi (12140 img/s). Loss từng step **giống hệt** `amp` (loss tail 1.905), chứng tỏ kết quả số không thay đổi.
-- **Vì sao:** khi bỏ đồng bộ ở mỗi step, CPU có thể chạy trước GPU và phát kernel của step sau trong lúc GPU còn đang tính step trước. Chi phí launch được che bớt. Đây là tag tốt nhất, được export.
+- **Vì sao:** khi bỏ đồng bộ ở mỗi step, CPU có thể chạy trước GPU và phát kernel của step sau trong lúc GPU còn đang tính step trước. Chi phí launch được che bớt. Tag này từng được export trước khi có `train-bs64`.
 
 ### 6. `workers8`: 8 worker DataLoader trên 2 vCPU (thử nghiệm phủ định)
 - **Giả thuyết kiểm tra:** thêm worker thì nhanh hơn?
@@ -68,13 +69,19 @@ GPU: Tesla T4, Colab, 2 vCPU. Số liệu lấy từ `results/s1/bench_<tag>.jso
 - **Trước → sau:** train 981 → 958 img/s (nằm trong mức nhiễu). **Infer 12140 → 5656 img/s (×0.47)**, p95 12.6 → 17.7 ms. PyTorch còn cảnh báo *"suggested max number of worker in current system is 2"*.
 - **Vì sao:** thay đổi này **có hại**. Sau `gpu-preproc`, mỗi worker chỉ còn việc cắt mảng uint8, rất rẻ, nên không có gì để song song hóa thêm. Tám tiến trình trên 2 vCPU chỉ giành CPU với luồng chính, mà luồng chính là thứ phát kernel và đang là nút thắt. Thêm vào đó là chi phí spawn và chuyển đổi ngữ cảnh. Commit `b158cf3` đã revert lượt này, đưa `main` về đúng code `no-item`.
 
+### 7. `train-bs64`: batch train 16 → 64
+- **Nút thắt:** <!-- TODO: tự viết, dựa vào chẩn đoán baseline (CPU ~23.7 ms/step, GPU bận ~6.9 ms/step) -->
+- **Thay đổi:** `BATCH_SIZE = 64`, các tham số khác giữ nguyên (lr 0.05). Số step mỗi epoch giảm từ 625 xuống 157. Lượt này nằm sau commit revert `b158cf3`, nên được so với `no-item`.
+- **Trước → sau:** train 981 → **3113 img/s** (×3.17; 3.72× so với baseline). Loss tail 1.905 → **1.706** (baseline 1.923). Infer 12140 → 11791 img/s: code infer không đổi, chênh lệch này là nhiễu. Agreement 0.997.
+- **Vì sao:** <!-- TODO: tự viết -->
+
 ## Tổng kết
 
-- Tag export: `no-item`. Train **1.17×** (837 → 981 img/s), infer **6.35×** (1911 → 12140 img/s), agreement 0.997, loss tail 1.905, thấp hơn baseline 1.923.
+- Tag export: `train-bs64`. Train **3.72×** (837 → 3113 img/s), infer **6.17×** (1911 → 11791 img/s), agreement 0.997, loss tail 1.706, thấp hơn baseline 1.923.
 - Các thay đổi **không giúp gì**:
   - `workers2`: xóa được thời gian chờ dữ liệu nhưng train không nhanh hơn.
   - `amp` với train: tính nhanh hơn nhưng train chậm đi, vì GPU vốn đang rảnh.
   - `workers8`: infer giảm một nửa.
 - **Nếu chỉ được sửa một thứ:** chuyển tiền xử lý sang GPU (`gpu-preproc`). Đây là thay đổi đơn lẻ giúp cả train lẫn infer, và nó xử lý đúng nút thắt mà profile baseline chỉ ra (CPU quá tải với 2 vCPU).
-- **Hướng còn lại cho train:** tăng `BATCH_SIZE` là cách trực tiếp nhất để giảm overhead launch. Mình không làm vì số step mỗi epoch sẽ giảm và có thể làm loss tail xấu đi (loss guard). Ngoài ra còn có thể dùng CUDA Graphs hoặc `torch.compile`, nhưng cái giá là cold start lớn hơn.
-- **Cold start** của tag export là **0.31 s**, gồm: dựng model và load weights, `.to(device)` + `.half()`, khởi tạo DataLoader và worker, rồi batch đầu tiên (khởi tạo cuDNN/cuBLAS handle). Con số này là đầu vào cho S2/S3.
+- **Hướng còn lại cho train:** <!-- TODO: tự viết, sau khi đã thử `train-bs64` -->
+- **Cold start** của tag export là **0.30 s**, gồm: dựng model và load weights, `.to(device)` + `.half()`, khởi tạo DataLoader và worker, rồi batch đầu tiên (khởi tạo cuDNN/cuBLAS handle). Con số này là đầu vào cho S2/S3.
